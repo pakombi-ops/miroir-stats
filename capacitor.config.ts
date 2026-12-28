@@ -6,7 +6,8 @@ const config: CapacitorConfig = {
   webDir: 'out',
   server: {
     url: 'https://miroir-stats-418c.vercel.app',
-    cleartext: true
+    // HTTPS uniquement : le trafic en clair (HTTP) est interdit dans le WebView.
+    cleartext: false
   },
   plugins: {
     App: {
