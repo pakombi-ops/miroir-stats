@@ -12,43 +12,35 @@ export default function AuthCallbackPage() {
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
     )
 
+    // Aucun console.log ici : l'URL, les jetons et la session ne doivent jamais
+    // apparaître dans les logs du navigateur / du WebView.
     const handleCallback = async () => {
-  console.log('FULL URL:', window.location.href)
-  console.log('SEARCH:', window.location.search)
-  console.log('HASH:', window.location.hash)
+      const params = new URLSearchParams(window.location.search)
+      const code = params.get('code')
+      const token = params.get('token')
+      const type = params.get('type')
 
-  const code = new URLSearchParams(window.location.search).get('code')
-  const token = new URLSearchParams(window.location.search).get('token')
-  const type = new URLSearchParams(window.location.search).get('type')
-  
-  console.log('CODE:', code)
-  console.log('TOKEN:', token)
-  console.log('TYPE:', type)
+      if (code) {
+        await supabase.auth.exchangeCodeForSession(code)
+      }
 
-  if (code) {
-    const { data, error } = await supabase.auth.exchangeCodeForSession(code)
-    console.log('EXCHANGE:', data, error)
-  }
+      if (token && type) {
+        await supabase.auth.verifyOtp({ token_hash: token, type: 'magiclink' })
+      }
 
-  if (token && type) {
-    const { data, error } = await supabase.auth.verifyOtp({ token_hash: token, type: 'magiclink' })
-    console.log('VERIFY OTP:', data, error)
-  }
+      const { data: { user } } = await supabase.auth.getUser()
 
-  const { data: { user } } = await supabase.auth.getUser()
-  console.log('USER:', user)
+      if (!user) { router.replace('/login'); return }
 
-  if (!user) { router.replace('/login'); return }
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('onboarding_done')
+        .eq('id', user.id)
+        .single()
 
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('onboarding_done')
-    .eq('id', user.id)
-    .single()
-
-  if (profile?.onboarding_done) router.replace('/app-main')
-  else router.replace('/onboarding')
-}
+      if (profile?.onboarding_done) router.replace('/app-main')
+      else router.replace('/onboarding')
+    }
 
     handleCallback()
   }, [])

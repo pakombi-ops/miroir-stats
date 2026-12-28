@@ -1,33 +1,41 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/server'
+import {
+  getClientIp, getSessionUser, jsonNoStore, numberInRange, readJsonBody, tooManyRequests,
+} from '@/lib/api/guards'
+import { rateLimit } from '@/lib/rate-limit'
 
 export async function POST(request: NextRequest) {
   try {
-    const { ratio, userId } = await request.json()
+    const user = await getSessionUser()
 
-    if (ratio === undefined || ratio === null) {
-      return NextResponse.json({ error: 'Ratio manquant' }, { status: 400 })
-    }
+    // Quota par utilisateur connecté, sinon par IP.
+    const limiterId = user ? `u:${user.id}` : `ip:${getClientIp(request)}`
+    if (!(await rateLimit('stats', limiterId, 60, 60))) return tooManyRequests()
+
+    const body = await readJsonBody(request)
+    const ratio = numberInRange(body?.ratio, 0, 1e9)
+    if (ratio === null) return jsonNoStore({ error: 'Ratio invalide' }, 400)
 
     const supabase = await createAdminClient()
 
-    // Mettre à jour le ratio sur les deux lignes search+self de cet utilisateur
-    // (les plus récentes, sans ratio encore calculé)
-    if (userId) {
-      await supabase.rpc('update_user_ratio', { p_user_id: userId, p_ratio: ratio })
+    // Écriture : réservée à l'utilisateur de la session. Le userId du corps est ignoré
+    // (sinon n'importe qui pouvait écraser le ratio d'un autre utilisateur).
+    if (user) {
+      const { error } = await supabase.rpc('update_user_ratio', { p_user_id: user.id, p_ratio: ratio })
+      if (error) console.error('[stats/social] update_user_ratio:', error.code)
     }
 
-    // Récupérer les stats sociales
+    // Lecture : statistiques agrégées, publiques.
     const { data, error } = await supabase.rpc('get_social_stats', { p_ratio: ratio })
-
     if (error) {
-      console.error('get_social_stats error:', error)
-      return NextResponse.json({ error: 'Erreur stats' }, { status: 500 })
+      console.error('[stats/social] get_social_stats:', error.code)
+      return jsonNoStore({ error: 'Erreur stats' }, 500)
     }
 
-    return NextResponse.json(data)
+    return jsonNoStore(data)
   } catch (error) {
-    console.error('Social stats error:', error)
-    return NextResponse.json({ error: 'Erreur serveur' }, { status: 500 })
+    console.error('[stats/social]', error instanceof Error ? error.message : 'unknown error')
+    return jsonNoStore({ error: 'Erreur serveur' }, 500)
   }
 }

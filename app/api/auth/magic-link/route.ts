@@ -1,11 +1,20 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/server'
+import { getClientIp, jsonNoStore, normalizeEmail, readJsonBody, tooManyRequests } from '@/lib/api/guards'
+import { rateLimit } from '@/lib/rate-limit'
 
 export async function POST(request: NextRequest) {
-  const { email } = await request.json()
+  const body = await readJsonBody(request, 1024)
+  const email = normalizeEmail(body?.email)
+  if (!email) return jsonNoStore({ error: 'Adresse email invalide' }, 400)
+
+  // Anti-abus (relais d'emails / email bombing) : quota par IP ET par destinataire.
+  const allowedByIp = await rateLimit('magic-ip', getClientIp(request), 10, 3600)
+  const allowedByEmail = await rateLimit('magic-email', email, 5, 3600)
+  if (!allowedByIp || !allowedByEmail) return tooManyRequests()
 
   const supabase = await createAdminClient()
-  
+
   const { data, error } = await supabase.auth.admin.generateLink({
     type: 'magiclink',
     email,
@@ -14,16 +23,22 @@ export async function POST(request: NextRequest) {
     }
   })
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 400 })
+  if (error || !data.properties?.action_link) {
+    console.error('[magic-link] generateLink failed:', error?.status ?? 'no action_link')
+    return jsonNoStore({ error: "Impossible d'envoyer le lien pour le moment" }, 400)
+  }
 
   // Extraire token et type du lien Supabase
-  const actionLink = data.properties?.action_link
-  const url = new URL(actionLink)
+  const url = new URL(data.properties.action_link)
   const token = url.searchParams.get('token')
   const type = url.searchParams.get('type')
+  if (!token || !type) {
+    console.error('[magic-link] unexpected action_link format')
+    return jsonNoStore({ error: "Impossible d'envoyer le lien pour le moment" }, 500)
+  }
 
   // Notre propre lien qui pointe directement vers notre callback
-  const magicLink = `https://www.mystandards.app/auth/callback?token=${token}&type=${type}`
+  const magicLink = `https://www.mystandards.app/auth/callback?token=${encodeURIComponent(token)}&type=${encodeURIComponent(type)}`
 
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
@@ -49,7 +64,7 @@ export async function POST(request: NextRequest) {
     })
   })
 
-  if (!res.ok) return NextResponse.json({ error: 'Erreur envoi email' }, { status: 500 })
+  if (!res.ok) return jsonNoStore({ error: 'Erreur envoi email' }, 500)
 
-  return NextResponse.json({ success: true })
+  return jsonNoStore({ success: true })
 }
