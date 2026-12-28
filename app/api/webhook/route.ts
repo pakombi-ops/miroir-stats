@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { randomBytes } from 'node:crypto'
 import type Stripe from 'stripe'
-import { stripe } from '@/lib/stripe/config'
+import { CREDIT_PACKS, stripe, type PackId } from '@/lib/stripe/config'
 import { claimEvent, releaseEvent } from '@/lib/stripe/idempotency'
 import { isUuid } from '@/lib/api/guards'
 import { createAdminClient } from '@/lib/supabase/server'
@@ -13,6 +13,12 @@ const CREDITS_MAP: Record<string, number> = {
 }
 
 const GIFT_PRICE_ID = 'price_1TeKWTAy1q5oBZPb2XjiBGY5'
+
+// Identifiant de pack du catalogue CREDIT_PACKS (jamais le price_id Stripe) pour transactions.pack_id.
+const PACK_ID_BY_PRICE: Record<string, PackId> = {
+  'price_1TeKVQAy1q5oBZPbPnmdvasi': 'analyse',
+  'price_1TeKVwAy1q5oBZPbxGZHBsbc': 'explorateur',
+}
 
 export async function POST(request: NextRequest) {
   const body = await request.text()
@@ -78,15 +84,27 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Temporary error' }, { status: 500 })
   }
 
-  // Journal des transactions : best-effort APRÈS le crédit (ne jamais relancer le crédit pour ça).
-  const { error: logError } = await supabase.from('transactions').insert({
-    user_id: userId,
-    type: priceId === GIFT_PRICE_ID ? 'gift_purchase' : 'purchase',
-    amount: creditsToAdd,
-    stripe_session_id: session.id,
-    price_id: priceId,
-  })
-  if (logError) console.error('[webhook] transactions log failed:', logError.code)
+  // Journal des transactions, best-effort APRÈS le crédit : un échec est seulement loggé,
+  // il n'annule jamais le crédit et ne libère pas l'événement.
+  // - Pack : increment_balance ne journalise pas, c'est donc ce fichier qui écrit la ligne 'purchase'
+  //   (/api/stripe/webhook s'appuie sur add_credits, qui l'écrit lui-même).
+  // - Cadeau : rien dans transactions, gift_tokens garde déjà la trace.
+  if (priceId !== GIFT_PRICE_ID) {
+    const packId = PACK_ID_BY_PRICE[priceId]
+    if (!packId) {
+      console.error('[webhook] transactions log skipped: unknown pack for session', session.id)
+    } else {
+      const { error: logError } = await supabase.from('transactions').insert({
+        user_id: userId,
+        type: 'purchase',
+        credits_amount: creditsToAdd,
+        pack_id: CREDIT_PACKS[packId].id,
+        stripe_session_id: session.id,
+        description: `Achat pack ${CREDIT_PACKS[packId].id}`,
+      })
+      if (logError) console.error('[webhook] transactions log failed:', logError.code)
+    }
+  }
 
   return NextResponse.json({ received: true })
 }
