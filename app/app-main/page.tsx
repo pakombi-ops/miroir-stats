@@ -112,14 +112,32 @@ export default function AppMain() {
 
     setLoading(true); setError(null)
     try {
+      // L'utilisateur est identifié côté serveur par sa session : aucun identifiant dans le corps.
       const res = await fetch('/api/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ criteria, profileType: type, userId }),
+        body: JSON.stringify({ criteria, profileType: type }),
       })
+      if (res.status === 401) {
+        setError('Ta session a expiré. Reconnecte-toi pour lancer une analyse.')
+        setTimeout(() => router.replace('/login'), 2000)
+        return
+      }
       if (res.status === 402) {
         setError('Tes crédits sont épuisés. Achète un pack pour continuer tes analyses.')
         setTimeout(() => router.push('/pricing'), 2500)
+        return
+      }
+      if (res.status === 429) {
+        setError('Tu as atteint la limite de 15 analyses par heure. Réessaie un peu plus tard.')
+        return
+      }
+      if (res.status === 503) {
+        setError('Le calcul est momentanément indisponible. Si un crédit a été débité, il t\'a été rendu. Réessaie dans quelques minutes.')
+        return
+      }
+      if (res.status === 400) {
+        setError('Certains critères ne sont pas valides. Recharge la page et réessaie.')
         return
       }
 
@@ -131,7 +149,8 @@ export default function AppMain() {
         generateViralPhrase(searchResult, data)
       }
 
-      if (credits !== null && userId) setCredits(c => Math.max(0, (c ?? 1) - 1))
+      // Un résultat servi depuis le cache est gratuit : le solde ne bouge pas.
+      if (credits !== null && userId && !data.fromCache) setCredits(c => Math.max(0, (c ?? 1) - 1))
       setView(prev => ({ ...prev, [type]: 'result' }))
       window.scrollTo({ top: 0, behavior: 'smooth' })
     } catch { setError("Erreur lors de l'analyse. Réessaie.") }
